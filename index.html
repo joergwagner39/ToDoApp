@@ -370,6 +370,7 @@
   .ev-main small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .rep { color: var(--muted); font-weight: 700; }
   .btn.ics-btn { color: var(--text); }
+  .gmark { font-size: 10px; font-weight: 800; color: var(--muted); border: 1px solid var(--border); border-radius: 4px; padding: 0 3px; vertical-align: 1px; }
   .ev-more { font-size: 13px; font-weight: 600; color: var(--accent); text-decoration: none; justify-self: start; }
   .empty.small { padding: 10px 4px; font-size: 13px; }
 
@@ -464,6 +465,7 @@
     <div class="menu" id="menu" hidden>
       <button id="exportBtn">Backup speichern (JSON)</button>
       <button id="importBtn">Backup einspielen</button>
+      <button id="gcalToggle">Google Kalender: aus</button>
       <input type="file" id="importFile" accept="application/json,.json" hidden>
       <div class="note" id="menuNote"></div>
     </div>
@@ -551,6 +553,7 @@ function normalize(s) {
     s[k].todos = Array.isArray(s[k].todos) ? s[k].todos : [];
   });
   s.termine = (Array.isArray(s.termine) ? s.termine : []).filter(e => e && e.id && e.date);
+  s.settings = Object.assign({ gcal: false }, s.settings || {});
   s.termine.forEach(e => { e.kind = e.kind === 'privat' ? 'privat' : 'beruf'; e.title = e.title || ''; });
   return s;
 }
@@ -578,7 +581,7 @@ function setSync(kind, text) {
   el.title = text;
 }
 function docsFromState() {
-  const d = { meta: { order: state.players.map(p => p.id) }, privat: { todos: state.privat.todos }, beruf: { todos: state.beruf.todos }, termine: { items: state.termine } };
+  const d = { meta: { order: state.players.map(p => p.id), settings: state.settings }, privat: { todos: state.privat.todos }, beruf: { todos: state.beruf.todos }, termine: { items: state.termine } };
   state.players.forEach(p => { d['p_' + p.id] = p; });
   return d;
 }
@@ -586,7 +589,7 @@ function stateFromDocs(docs) {
   const order = (docs.meta && docs.meta.order) || [];
   const extra = Object.keys(docs).filter(k => k.startsWith('p_')).map(k => k.slice(2)).filter(id => !order.includes(id));
   const players = [...order, ...extra].map(id => docs['p_' + id]).filter(Boolean).map(p => structuredClone(p));
-  return normalize({ players, privat: structuredClone(docs.privat || { todos: [] }), beruf: structuredClone(docs.beruf || { todos: [] }), termine: structuredClone((docs.termine && docs.termine.items) || []) });
+  return normalize({ players, privat: structuredClone(docs.privat || { todos: [] }), beruf: structuredClone(docs.beruf || { todos: [] }), termine: structuredClone((docs.termine && docs.termine.items) || []), settings: structuredClone((docs.meta && docs.meta.settings) || {}) });
 }
 function scheduleSync() {
   if (!sync.ready) return;
@@ -1150,7 +1153,7 @@ function eventRowHTML(e, opts = {}) {
   const p = e.playerId && findPlayer(e.playerId);
   return `<button class="ev-row ${e.kind}" data-ev="${esc(e.id)}" data-occ="${esc(e.date)}">
     ${opts.hideDate ? '' : `<span class="ev-date"><b>${parseYmd(e.date).getDate()}</b>${parseYmd(e.date).toLocaleDateString('de-DE', { month: 'short' })}</span>`}
-    <span class="ev-main"><span class="ev-title">${e.repeat ? '<span class="rep" title="' + REPEAT[e.repeat] + '">↻</span> ' : ''}${esc(e.title)}</span>
+    <span class="ev-main"><span class="ev-title">${e.repeat ? '<span class="rep" title="' + REPEAT[e.repeat] + '">↻</span> ' : ''}${esc(e.title)}${e.gcalId && gcalOn() ? ' <span class="gmark" title="Im Google Kalender">G</span>' : ''}</span>
       <small>${opts.hideDate ? '' : fmtDay(e.date) + ' · '}${evTime(e)}${p && !opts.hidePlayer ? ' · ' + esc(fullName(p)) : ''}${e.ort ? ' · ' + esc(e.ort) : ''}</small></span>
     <span class="ev-kind">${KIND[e.kind].icon}</span>
   </button>`;
@@ -1189,14 +1192,17 @@ async function editEvent(ev, preset = {}, occ = '') {
     if (e.repeat && occ) {
       const which = await dialog({ title: 'Wiederkehrenden Termin löschen', text: `„${e.title}“ wiederholt sich (${REPEAT[e.repeat]}).`, ok: `Nur am ${fmtDay(occ)}`, extra: { label: 'Ganze Serie löschen', value: 'all' } });
       if (!which) return;
-      if (which !== 'all') { e.skip = [...(e.skip || []), occ]; save(); render(); toast('Termin an diesem Tag entfernt'); return; }
+      if (which !== 'all') { e.skip = [...(e.skip || []), occ]; save(); render(); toast('Termin an diesem Tag entfernt'); gcalPush(e, { quiet: true }); return; }
     }
-    state.termine = state.termine.filter(x => x.id !== e.id); save(); render(); toast(e.repeat ? 'Serie gelöscht' : 'Termin gelöscht'); return;
+    state.termine = state.termine.filter(x => x.id !== e.id); save(); render(); toast(e.repeat ? 'Serie gelöscht' : 'Termin gelöscht');
+    if (e.gcalId) gcalPush(e, { remove: true, quiet: true });
+    return;
   }
   Object.assign(e, { title: r.title.trim(), kind: r.kind, date: r.date, time: r.time || '', end: r.end || '', playerId: r.kind === 'beruf' ? (r.playerId || '') : '', ort: r.ort.trim(), notiz: r.notiz.trim(), repeat: r.repeat || '', until: r.repeat ? (r.until || '') : '' });
   if (!e.repeat) delete e.skip;
   if (isNew) state.termine.push(e);
   save(); render(); toast(isNew ? 'Termin angelegt' : 'Termin gespeichert');
+  gcalPush(e);
 }
 /* ---------- Export in den iPhone-/Apple-Kalender (.ics) ---------- */
 const icsEsc = s => String(s || '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
@@ -1245,6 +1251,77 @@ async function exportAllICS() {
   const ok = await dialog({ title: 'Termine in den iPhone-Kalender', text: `${list.length} kommende Termine${cal.show.beruf && cal.show.privat ? '' : cal.show.beruf ? ' (nur beruflich)' : ' (nur privat)'} als Kalenderdatei speichern. Danach die Datei auf dem iPhone öffnen und „Alle hinzufügen“ tippen. Termine, die schon im iPhone-Kalender stehen, können dabei doppelt erscheinen.`, ok: 'Datei erstellen' });
   if (ok) exportICS(list, 'Termine.ics');
 }
+/* ---------- Automatischer Abgleich mit Google Kalender (mcp-Connector) ---------- */
+const GCAL = 'Google Calendar';
+let gcalQueue = Promise.resolve();
+const gcalOn = () => !!(state.settings && state.settings.gcal);
+async function gcalApi() { try { return window.claude && window.claude.use ? await window.claude.use('mcp') : null; } catch (e) { return null; } }
+function gcalErrText(e) {
+  const c = e && e.code;
+  if (c === 'server_not_connected' || c === 'selection_required') return 'Google Kalender ist nicht verbunden – in claude.ai unter Einstellungen → Konnektoren hinzufügen.';
+  if (c === 'needs_reauth') return 'Google Kalender neu verbinden: claude.ai → Einstellungen → Konnektoren.';
+  if (c === 'not_in_manifest' || c === 'approval_required' || c === 'consent_required') return 'Zugriff auf Google Kalender wurde nicht erlaubt.';
+  if (c === 'blocked_by_policy') return 'Google Kalender ist für dein Konto gesperrt.';
+  return 'Google Kalender konnte nicht aktualisiert werden. Über „↻ Google“ im Kalender erneut versuchen.';
+}
+function gcalInput(e) {
+  const end = e.end && e.end > e.time ? e.end : (() => { const [h, m] = (e.time || '00:00').split(':').map(Number); const x = Math.min(h * 60 + m + 60, 23 * 60 + 59); return String(Math.floor(x / 60)).padStart(2, '0') + ':' + String(x % 60).padStart(2, '0'); })();
+  const inp = { summary: e.title, timeZone: 'Europe/Berlin', useDefaultReminders: true,
+    startTime: e.time ? `${e.date}T${e.time}:00` : `${e.date}T00:00:00`,
+    endTime: e.time ? `${e.date}T${end}:00` : `${addDays(e.date, 1)}T00:00:00` };
+  if (!e.time) inp.allDay = true;
+  if (e.ort) inp.location = e.ort;
+  const p = e.playerId && findPlayer(e.playerId);
+  const desc = [p ? 'Spieler: ' + fullName(p) : '', e.notiz || ''].filter(Boolean).join('\n');
+  if (desc) inp.description = desc;
+  if (e.repeat && REPEAT[e.repeat]) {
+    const f = { weekly: 'FREQ=WEEKLY', biweekly: 'FREQ=WEEKLY;INTERVAL=2', monthly: 'FREQ=MONTHLY', yearly: 'FREQ=YEARLY' }[e.repeat];
+    inp.recurrenceData = [`RRULE:${f}${e.until ? ';UNTIL=' + e.until.replace(/-/g, '') + (e.time ? 'T225959Z' : '') : ''}`,
+      ...(e.skip || []).map(d => e.time ? `EXDATE;TZID=Europe/Berlin:${d.replace(/-/g, '')}T${e.time.replace(':', '')}00` : `EXDATE;VALUE=DATE:${d.replace(/-/g, '')}`)];
+  }
+  return inp;
+}
+// Anlegen/Ändern: alten Eintrag löschen, neu anlegen (so passen auch Wiederholungen und Ausnahmen)
+function gcalPush(ev, { remove = false, quiet = false } = {}) {
+  if (!gcalOn()) return Promise.resolve(false);
+  const snap = structuredClone(ev);
+  gcalQueue = gcalQueue.then(async () => {
+    const mcp = await gcalApi();
+    if (!mcp) { if (!quiet) toast('Google Kalender ist hier nicht verfügbar.'); return false; }
+    try {
+      if (snap.gcalId) {
+        try { await mcp.callTool(GCAL, 'delete_event', { eventId: snap.gcalId, notificationLevel: 'NONE' }); }
+        catch (err) { if (err.code !== 'tool_error') throw err; }   // schon gelöscht: egal
+      }
+      const cur = state.termine.find(x => x.id === snap.id);
+      if (remove || !cur) { if (cur) { delete cur.gcalId; save(); } return true; }
+      const res = await mcp.callTool(GCAL, 'create_event', gcalInput(cur));
+      const gid = res && res.payload && res.payload.id;
+      const now = state.termine.find(x => x.id === snap.id);
+      if (now) { if (gid) now.gcalId = gid; else delete now.gcalId; save(); }
+      if (!quiet) toast('Auch im Google Kalender ✓');
+      return true;
+    } catch (err) {
+      console.error(err);
+      const now = state.termine.find(x => x.id === snap.id);
+      if (now && snap.gcalId) { delete now.gcalId; save(); }
+      toast(gcalErrText(err));
+      return false;
+    }
+  });
+  return gcalQueue;
+}
+async function gcalSyncAll() {
+  if (!gcalOn()) { toast('Google-Abgleich ist aus – im Menü ⋯ einschalten.'); return; }
+  const t = ymd(today());
+  const todo = state.termine.filter(e => !e.gcalId && (e.repeat ? (!e.until || e.until >= t) : e.date >= t));
+  if (!todo.length) { toast('Alle kommenden Termine sind schon im Google Kalender.'); return; }
+  toast(`${todo.length} Termin(e) werden übertragen …`);
+  let ok = 0;
+  for (const e of todo) if (await gcalPush(e, { quiet: true })) ok++;
+  toast(`${ok} von ${todo.length} Terminen im Google Kalender`);
+}
+
 function bindEventClicks() {
   app.querySelectorAll('[data-ev]').forEach(b => b.onclick = ev => { ev.stopPropagation(); editEvent(state.termine.find(x => x.id === b.dataset.ev), {}, b.dataset.occ || ''); });
   app.querySelectorAll('[data-add-ev]').forEach(b => b.onclick = () => editEvent(null, JSON.parse(b.dataset.addEv)));
@@ -1297,6 +1374,7 @@ function renderKalender() {
         <button class="chip kind-chip beruf ${cal.show.beruf ? 'on' : ''}" data-show="beruf" aria-pressed="${cal.show.beruf}">💼 Beruflich</button>
         <button class="chip kind-chip privat ${cal.show.privat ? 'on' : ''}" data-show="privat" aria-pressed="${cal.show.privat}">🏠 Privat</button>
         <button class="chip ${cal.show.todos ? 'active' : ''}" data-show="todos" aria-pressed="${cal.show.todos}">☐ Fällige Aufgaben</button>
+        ${gcalOn() ? '<button class="btn" id="gcalAll" title="Kommende Termine, die noch fehlen, in den Google Kalender übertragen">↻ Google</button>' : ''}
         <button class="btn" id="icsAll" title="Kommende Termine in den iPhone-/Apple-Kalender übernehmen">📲 iPhone</button>
         <button class="btn primary" data-add-ev='${esc(JSON.stringify({ date: cal.sel }))}'>+ Termin</button>
       </div>
@@ -1318,6 +1396,7 @@ function renderKalender() {
 
   const shift = n => { cal.month = new Date(y, m + n, 1); renderKalender(); };
   document.getElementById('icsAll').onclick = exportAllICS;
+  const ga = document.getElementById('gcalAll'); if (ga) ga.onclick = gcalSyncAll;
   document.getElementById('calPrev').onclick = () => shift(-1);
   document.getElementById('calNext').onclick = () => shift(1);
   document.getElementById('calToday').onclick = () => { cal.month = new Date(today().getFullYear(), today().getMonth(), 1); cal.sel = t; renderKalender(); };
@@ -1749,16 +1828,17 @@ async function aiRun() {
 }
 function aiApply() {
   const r = ai.result; if (!r) return;
-  let n = 0;
+  let n = 0; const newEvents = [];
   r.actions.filter(a => a.on).forEach(a => {
     if (a.typ === 'aufgabe') todoArray(a.owner).push({ id: uid(), text: a.text, cat: a.cat, due: a.due, prio: a.prio, done: false, created: Date.now() });
-    else if (a.typ === 'termin') state.termine.push({ id: uid(), title: a.title, date: a.date, time: a.time, end: a.end, kind: a.kind, playerId: a.playerId, ort: a.ort, notiz: '', repeat: a.repeat || '', until: '' });
+    else if (a.typ === 'termin') { const ne = { id: uid(), title: a.title, date: a.date, time: a.time, end: a.end, kind: a.kind, playerId: a.playerId, ort: a.ort, notiz: '', repeat: a.repeat || '', until: '' }; state.termine.push(ne); newEvents.push(ne); }
     else if (a.typ === 'erledigt') { const t = todoArray(a.owner).find(x => x.id === a.id); if (t) { t.done = true; t.doneAt = Date.now(); } }
     else if (a.typ === 'info') { const p = findPlayer(a.playerId); if (p) p.info[a.area][a.field] = a.value; }
     n++;
   });
   ai.result = null; ai.input = '';
   save(); renderStart(); toast(n === 1 ? '1 Änderung übernommen' : `${n} Änderungen übernommen`);
+  newEvents.forEach(e => gcalPush(e, { quiet: true }));
 }
 function bindAi() {
   const form = document.getElementById('aiForm'); if (!form) return;
@@ -1821,6 +1901,7 @@ document.getElementById('menuBtn').onclick = e => {
   document.getElementById('menuNote').textContent = sync.ready
     ? 'Deine Daten liegen privat in deinem Claude-Konto und sind auf Handy und Laptop gleich.'
     : 'Daten liegen nur in diesem Browser. Mit einem Backup lassen sie sich auf ein anderes Gerät übertragen.';
+  document.getElementById('gcalToggle').textContent = gcalOn() ? '✓ Google Kalender: automatisch an' : 'Google Kalender: aus (einschalten)';
   menu.hidden = !menu.hidden;
 };
 document.addEventListener('click', e => { if (!menu.contains(e.target)) menu.hidden = true; });
@@ -1836,6 +1917,10 @@ document.getElementById('exportBtn').onclick = async () => {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
   a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+document.getElementById('gcalToggle').onclick = () => {
+  menu.hidden = true; state.settings.gcal = !gcalOn(); save(); render();
+  toast(gcalOn() ? 'Neue und geänderte Termine kommen jetzt automatisch in deinen Google Kalender.' : 'Google-Abgleich ausgeschaltet.');
 };
 document.getElementById('importBtn').onclick = () => { menu.hidden = true; document.getElementById('importFile').click(); };
 document.getElementById('importFile').onchange = async e => {

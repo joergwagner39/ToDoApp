@@ -301,7 +301,7 @@
   .wtd.privat { border-color: color-mix(in srgb, var(--privat) 40%, var(--border)); }
   .wtd input { margin: 1px 0 0; width: 14px; height: 14px; }
   .wtd .amp-light { width: 7px; height: 7px; margin: 5px 0 0; box-shadow: none; }
-  .wempty { color: var(--border); font-size: 13px; padding-left: 2px; }
+  .wempty { color: var(--muted); font-size: 12.5px; padding-left: 2px; }
   .wadd { justify-self: start; border: 1px dashed var(--border); background: transparent; color: var(--muted); border-radius: 6px; width: 26px; height: 22px; cursor: pointer; opacity: 0; }
   .wday:hover .wadd, .wadd:focus { opacity: 1; }
   @media (hover: none) { .wadd { opacity: .7; } }
@@ -410,7 +410,6 @@
     .wday-body { padding: 6px; min-height: 0; }
     .wday.past, .wday.empty:not(.is-today) { display: none; }
     .wadd { display: none; }
-    .start-flow .week { order: 2; margin-top: 18px; }
     .st-layout > aside { display: none; }
     .datecard { width: 64px; }
     .dc-d { font-size: 26px; }
@@ -1304,7 +1303,7 @@ function weekHTML() {
           <div class="wday-body">
             ${evs.map(e => `<button class="wev ${e.kind}" data-ev="${esc(e.id)}"><em>${e.time || 'ganztags'}</em>${esc(e.title)}${e.ort ? `<small>${esc(e.ort)}</small>` : ''}</button>`).join('')}
             ${tds.map(x => `<label class="wtd ${x.kind}" title="${x.player ? esc(fullName(x.player)) + ': ' : ''}${esc(x.t.text)}"><input type="checkbox" data-wtd="${esc(x.owner)}|${esc(x.t.id)}" aria-label="Erledigt"><span class="amp-light ${ampel(x.t)}"></span><span>${esc(x.t.text)}${x.player ? `<small>${esc(x.player.last || x.player.first)}</small>` : ''}</span></label>`).join('')}
-            ${!evs.length && !tds.length ? '<span class="wempty">–</span>' : ''}
+            ${!evs.length && !tds.length ? `<span class="wempty">${k === t0 ? 'Nichts geplant' : '–'}</span>` : ''}
             <button class="wadd" data-add-ev='${esc(JSON.stringify({ date: k }))}' aria-label="Termin am ${fmtDay(k)} anlegen">+</button>
           </div>
         </div>`;
@@ -1368,9 +1367,9 @@ function renderStart() {
         <p class="sub" style="margin:0">${open.length} offene Aufgaben${doneToday ? ` · heute ${doneToday} erledigt` : ''}${state.termine.filter(e => e.date === t0).length ? ` · ${state.termine.filter(e => e.date === t0).length} Termin(e) heute` : ''}</p>
       </div>
     </div>
-    ${aiPanelHTML()}
     <div class="start-flow">
     ${weekHTML()}
+    ${aiPanelHTML()}
     <div class="start-todos">
 
     <div class="ampel-sum">

@@ -351,6 +351,7 @@
   .ev-main { flex: 1; min-width: 0; display: grid; }
   .ev-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ev-main small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rep { color: var(--muted); font-weight: 700; }
   .ev-more { font-size: 13px; font-weight: 600; color: var(--accent); text-decoration: none; justify-self: start; }
   .empty.small { padding: 10px 4px; font-size: 13px; }
 
@@ -724,7 +725,7 @@ function dialog({ title, text = '', fields = [], ok = 'OK', danger = false, canc
     const x = back.querySelector('[data-extra]'); if (x) x.onclick = () => close(extra.value);
     const form = back.querySelector('form');
     const applyShowIf = () => fields.filter(f => f.showIf).forEach(f => {
-      const [dep, val] = f.showIf; back.querySelector(`[data-fname="${f.name}"]`).hidden = form.elements[dep].value !== val;
+      const [dep, val] = f.showIf; back.querySelector(`[data-fname="${f.name}"]`).hidden = val === '!' ? !form.elements[dep].value : form.elements[dep].value !== val;
     });
     form.addEventListener('change', applyShowIf); applyShowIf();
     form.onsubmit = e => { e.preventDefault(); close(fields.length ? Object.fromEntries(new FormData(form)) : true); };
@@ -1101,15 +1102,34 @@ const cal = {
 };
 const saveCalPrefs = () => { try { localStorage.setItem('todoapp.cal', JSON.stringify(cal.show)); } catch (e) {} };
 
+// Wiederholungen: repeat = weekly | biweekly | monthly | yearly, optional until (Enddatum) und skip (ausgelassene Tage)
+const REPEAT = { '': 'Keine', weekly: 'Jede Woche', biweekly: 'Alle 2 Wochen', monthly: 'Jeden Monat', yearly: 'Jedes Jahr' };
+const addDays = (s, n) => { const d = parseYmd(s); d.setDate(d.getDate() + n); return ymd(d); };
+function occurrences(e, from, to) {
+  if (!e.repeat || !REPEAT[e.repeat]) return e.date >= from && e.date <= to ? [e] : [];
+  const out = [], skip = e.skip || [], base = parseYmd(e.date);
+  for (let n = 0; n < 3000; n++) {
+    const d = new Date(base);
+    if (e.repeat === 'weekly') d.setDate(base.getDate() + 7 * n);
+    else if (e.repeat === 'biweekly') d.setDate(base.getDate() + 14 * n);
+    else if (e.repeat === 'monthly') d.setMonth(base.getMonth() + n);
+    else d.setFullYear(base.getFullYear() + n);
+    const k = ymd(d);
+    if (k > to || (e.until && k > e.until)) break;
+    if (k >= from && !skip.includes(k)) out.push({ ...e, date: k, _occ: k });
+  }
+  return out;
+}
+const eventsInRange = (from, to) => state.termine.flatMap(e => occurrences(e, from, to)).sort(evSort);
 function upcomingEvents({ kind, playerId, limit = 5 } = {}) {
   const t = ymd(today());
-  return state.termine.filter(e => e.date >= t && (!kind || e.kind === kind) && (!playerId || e.playerId === playerId)).sort(evSort).slice(0, limit);
+  return eventsInRange(t, addDays(t, 400)).filter(e => (!kind || e.kind === kind) && (!playerId || e.playerId === playerId)).slice(0, limit);
 }
 function eventRowHTML(e, opts = {}) {
   const p = e.playerId && findPlayer(e.playerId);
-  return `<button class="ev-row ${e.kind}" data-ev="${esc(e.id)}">
+  return `<button class="ev-row ${e.kind}" data-ev="${esc(e.id)}" data-occ="${esc(e.date)}">
     ${opts.hideDate ? '' : `<span class="ev-date"><b>${parseYmd(e.date).getDate()}</b>${parseYmd(e.date).toLocaleDateString('de-DE', { month: 'short' })}</span>`}
-    <span class="ev-main"><span class="ev-title">${esc(e.title)}</span>
+    <span class="ev-main"><span class="ev-title">${e.repeat ? '<span class="rep" title="' + REPEAT[e.repeat] + '">↻</span> ' : ''}${esc(e.title)}</span>
       <small>${opts.hideDate ? '' : fmtDay(e.date) + ' · '}${evTime(e)}${p && !opts.hidePlayer ? ' · ' + esc(fullName(p)) : ''}${e.ort ? ' · ' + esc(e.ort) : ''}</small></span>
     <span class="ev-kind">${KIND[e.kind].icon}</span>
   </button>`;
@@ -1121,11 +1141,12 @@ function eventsPanelHTML(title, list, addArgs, emptyText) {
     <a class="ev-more" href="#kalender">Zum Kalender →</a>
   </div>`;
 }
-async function editEvent(ev, preset = {}) {
+async function editEvent(ev, preset = {}, occ = '') {
   const isNew = !ev;
   const e = ev || { id: uid(), title: '', date: preset.date || cal.sel || ymd(today()), time: '', end: '', kind: preset.kind || 'beruf', playerId: preset.playerId || '', ort: '', notiz: '' };
   const r = await dialog({
     title: isNew ? 'Neuer Termin' : 'Termin bearbeiten', ok: 'Speichern',
+    text: e.repeat ? `Wiederkehrender Termin (${REPEAT[e.repeat]}) – Änderungen gelten für alle Termine der Serie.` : '',
     extra: isNew ? null : { label: 'Löschen', value: '__delete' },
     fields: [
       { name: 'title', label: 'Titel', value: e.title, required: true },
@@ -1133,6 +1154,8 @@ async function editEvent(ev, preset = {}) {
       { name: 'date', label: 'Datum', type: 'date', value: e.date, required: true, half: true },
       { name: 'time', label: 'Von (optional)', type: 'time', value: e.time, half: true },
       { name: 'end', label: 'Bis (optional)', type: 'time', value: e.end, half: true },
+      { name: 'repeat', label: 'Wiederholung', type: 'select', value: e.repeat || '', options: Object.entries(REPEAT), half: true },
+      { name: 'until', label: 'Endet am (optional)', type: 'date', value: e.until || '', half: true, showIf: ['repeat', '!'] },
       { name: 'playerId', label: 'Spieler (optional)', type: 'select', value: e.playerId, showIf: ['kind', 'beruf'],
         options: [['', '– keiner –'], ...state.players.map(p => [p.id, fullName(p)])] },
       { name: 'ort', label: 'Ort (optional)', value: e.ort },
@@ -1141,14 +1164,20 @@ async function editEvent(ev, preset = {}) {
   });
   if (!r) return;
   if (r === '__delete') {
-    state.termine = state.termine.filter(x => x.id !== e.id); save(); render(); toast('Termin gelöscht'); return;
+    if (e.repeat && occ) {
+      const which = await dialog({ title: 'Wiederkehrenden Termin löschen', text: `„${e.title}“ wiederholt sich (${REPEAT[e.repeat]}).`, ok: `Nur am ${fmtDay(occ)}`, extra: { label: 'Ganze Serie löschen', value: 'all' } });
+      if (!which) return;
+      if (which !== 'all') { e.skip = [...(e.skip || []), occ]; save(); render(); toast('Termin an diesem Tag entfernt'); return; }
+    }
+    state.termine = state.termine.filter(x => x.id !== e.id); save(); render(); toast(e.repeat ? 'Serie gelöscht' : 'Termin gelöscht'); return;
   }
-  Object.assign(e, { title: r.title.trim(), kind: r.kind, date: r.date, time: r.time || '', end: r.end || '', playerId: r.kind === 'beruf' ? (r.playerId || '') : '', ort: r.ort.trim(), notiz: r.notiz.trim() });
+  Object.assign(e, { title: r.title.trim(), kind: r.kind, date: r.date, time: r.time || '', end: r.end || '', playerId: r.kind === 'beruf' ? (r.playerId || '') : '', ort: r.ort.trim(), notiz: r.notiz.trim(), repeat: r.repeat || '', until: r.repeat ? (r.until || '') : '' });
+  if (!e.repeat) delete e.skip;
   if (isNew) state.termine.push(e);
   save(); render(); toast(isNew ? 'Termin angelegt' : 'Termin gespeichert');
 }
 function bindEventClicks() {
-  app.querySelectorAll('[data-ev]').forEach(b => b.onclick = ev => { ev.stopPropagation(); editEvent(state.termine.find(x => x.id === b.dataset.ev)); });
+  app.querySelectorAll('[data-ev]').forEach(b => b.onclick = ev => { ev.stopPropagation(); editEvent(state.termine.find(x => x.id === b.dataset.ev), {}, b.dataset.occ || ''); });
   app.querySelectorAll('[data-add-ev]').forEach(b => b.onclick = () => editEvent(null, JSON.parse(b.dataset.addEv)));
 }
 
@@ -1160,7 +1189,7 @@ function renderKalender() {
   const start = new Date(y, m, 1 - offset);
   const t = ymd(today());
 
-  const evs = state.termine.filter(e => cal.show[e.kind]);
+  const evs = eventsInRange(ymd(start), addDays(ymd(start), weeks * 7 - 1)).filter(e => cal.show[e.kind]);
   const dueTodos = cal.show.todos ? [
     ...(cal.show.beruf ? allPlayerTodos().map(x => ({ ...x, kind: 'beruf' })) : []),
     ...(cal.show.beruf ? state.beruf.todos.map(x => ({ ...x, kind: 'beruf' })) : []),
@@ -1212,7 +1241,7 @@ function renderKalender() {
         ${selItems.ev.length ? `<div class="ev-list">${selItems.ev.map(e => eventRowHTML(e, { hideDate: true })).join('')}</div>` : '<div class="empty small">Keine Termine an diesem Tag.</div>'}
         ${selItems.td.length ? `<h3 class="mini">Fällige Aufgaben</h3><ul class="plain">${selItems.td.map(x => `<li><span class="dot ${x.kind}"></span>${esc(x.text)}${x.player ? ` <a href="#s-${esc(x.player.id)}">${esc(fullName(x.player))}</a>` : ''}</li>`).join('')}</ul>` : ''}
         <h3 class="mini">Nächste Termine</h3>
-        ${(() => { const up = state.termine.filter(e => cal.show[e.kind] && e.date >= t).sort(evSort).slice(0, 6);
+        ${(() => { const up = eventsInRange(t, addDays(t, 400)).filter(e => cal.show[e.kind]).slice(0, 6);
           return up.length ? `<div class="ev-list">${up.map(e => eventRowHTML(e)).join('')}</div>` : '<div class="empty small">Keine anstehenden Termine.</div>'; })()}
       </aside>
     </div>`;
@@ -1291,7 +1320,7 @@ function weekHTML() {
     <div class="week-grid">
       ${days.map(d => {
         const k = ymd(d);
-        const evs = state.termine.filter(e => e.date === k).sort(evSort);
+        const evs = eventsInRange(k, k);
         const tds = items.filter(x => x.t.due === k);
         const past = k < t0;
         return `<div class="wday ${k === t0 ? 'is-today' : ''} ${past ? 'past' : ''} ${!evs.length && !tds.length ? 'empty' : ''} ${(d.getDay() + 6) % 7 > 4 ? 'we' : ''}">
@@ -1301,7 +1330,7 @@ function weekHTML() {
             ${k === t0 ? '<span class="today-badge">Heute</span>' : ''}
           </button>
           <div class="wday-body">
-            ${evs.map(e => `<button class="wev ${e.kind}" data-ev="${esc(e.id)}"><em>${e.time || 'ganztags'}</em>${esc(e.title)}${e.ort ? `<small>${esc(e.ort)}</small>` : ''}</button>`).join('')}
+            ${evs.map(e => `<button class="wev ${e.kind}" data-ev="${esc(e.id)}" data-occ="${k}"><em>${e.time || 'ganztags'}${e.repeat ? ' ↻' : ''}</em>${esc(e.title)}${e.ort ? `<small>${esc(e.ort)}</small>` : ''}</button>`).join('')}
             ${tds.map(x => `<label class="wtd ${x.kind}" title="${x.player ? esc(fullName(x.player)) + ': ' : ''}${esc(x.t.text)}"><input type="checkbox" data-wtd="${esc(x.owner)}|${esc(x.t.id)}" aria-label="Erledigt"><span class="amp-light ${ampel(x.t)}"></span><span>${esc(x.t.text)}${x.player ? `<small>${esc(x.player.last || x.player.first)}</small>` : ''}</span></label>`).join('')}
             ${!evs.length && !tds.length ? `<span class="wempty">${k === t0 ? 'Nichts geplant' : '–'}</span>` : ''}
             <button class="wadd" data-add-ev='${esc(JSON.stringify({ date: k }))}' aria-label="Termin am ${fmtDay(k)} anlegen">+</button>
@@ -1331,7 +1360,7 @@ function renderStart() {
   Object.keys(groups).forEach(k => { const s = sortTodos(groups[k].map(x => x.t)); groups[k].sort((a, b) => s.indexOf(a.t) - s.indexOf(b.t)); });
   const t0 = ymd(today());
   const t1 = (() => { const d = today(); d.setDate(d.getDate() + 1); return ymd(d); })();
-  const nextEv = state.termine.filter(e => e.date >= t0).sort(evSort).slice(0, 8);
+  const nextEv = eventsInRange(t0, addDays(t0, 400)).slice(0, 8);
   const dayLabel = d => d === t0 ? 'Heute' : d === t1 ? 'Morgen' : fmtDay(d, true);
   const doneToday = all.filter(x => x.t.done && x.t.doneAt && x.t.doneAt >= today().getTime()).length;
   const count = (k, kind) => open.filter(x => ampel(x.t) === k && (!kind || x.kind === kind)).length;
@@ -1364,7 +1393,7 @@ function renderStart() {
       <div>
         <h1>${greet}</h1>
         <p class="today-line">Heute ist <b>${today().toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</b></p>
-        <p class="sub" style="margin:0">${open.length} offene Aufgaben${doneToday ? ` · heute ${doneToday} erledigt` : ''}${state.termine.filter(e => e.date === t0).length ? ` · ${state.termine.filter(e => e.date === t0).length} Termin(e) heute` : ''}</p>
+        <p class="sub" style="margin:0">${open.length} offene Aufgaben${doneToday ? ` · heute ${doneToday} erledigt` : ''}${eventsInRange(t0, t0).length ? ` · ${eventsInRange(t0, t0).length} Termin(e) heute` : ''}</p>
       </div>
     </div>
     <div class="start-flow">
@@ -1468,7 +1497,7 @@ function aiPrompt(cmd) {
   const players = state.players.map(p => `${p.id}: ${fullName(p)}${p.fav ? ' (Favorit)' : ''}`).join('\n');
   const openTodos = startItems().filter(x => !x.t.done).map(x => `${x.t.id} | ${x.kind === 'privat' ? 'privat' : x.player ? 'Spieler ' + fullName(x.player) : 'beruflich sonstige'} | ${x.t.text}${x.t.due ? ' | fällig ' + x.t.due : ''}${x.t.prio ? ' | wichtig' : ''}`).join('\n') || '(keine)';
   const t = ymd(d0);
-  const events = state.termine.filter(e => e.date >= t).sort(evSort).slice(0, 40).map(e => `${e.id} | ${e.date} ${e.time || 'ganztägig'}${e.end ? '-' + e.end : ''} | ${e.kind} | ${e.title}${e.playerId && findPlayer(e.playerId) ? ' | ' + fullName(findPlayer(e.playerId)) : ''}`).join('\n') || '(keine)';
+  const events = eventsInRange(t, addDays(t, 28)).slice(0, 40).map(e => `${e.id} | ${e.date} ${e.time || 'ganztägig'}${e.end ? '-' + e.end : ''} | ${e.kind} | ${e.title}${e.playerId && findPlayer(e.playerId) ? ' | ' + fullName(findPlayer(e.playerId)) : ''}${e.repeat ? ' | wiederholt: ' + REPEAT[e.repeat] : ''}`).join('\n') || '(keine)';
   const infoFields = AREAS.map(a => `${a.key}: ${a.fields.map(f => f[0] + ' (' + f[1] + ')').join(', ')}`).join('\n');
   return `Du bist der Assistent in einer deutschsprachigen ToDo- und Kalender-App eines Spielerberaters im Fußball.
 Wandle den Befehl des Nutzers in Aktionen um. Erfinde nichts, was nicht im Befehl steht.
@@ -1501,6 +1530,7 @@ REGELN
 - "dringend"/"wichtig"/"asap" → wichtig: true.
 - "erledigt"/"abhaken" bezieht sich auf eine OFFENE AUFGABE → typ "erledigt" mit deren id.
 - Informationen über einen Spieler (Adresse, Kennzeichen, Versicherung, Steuerberater …) → typ "info".
+- "jede Woche", "immer dienstags", "fester Termin" → wiederholung "weekly"; "alle zwei Wochen" → "biweekly"; "jeden Monat" → "monthly"; Geburtstage → "yearly".
 - Fragen ("Was steht morgen an?") beantwortest du nur im Feld "antwort", ohne Aktionen.
 - Formuliere Texte kurz und klar auf Deutsch.
 
@@ -1508,7 +1538,7 @@ Antworte NUR mit JSON in genau dieser Form:
 {"antwort": "ein kurzer Satz an den Nutzer",
  "aktionen": [
   {"typ":"aufgabe","text":"…","ziel":"privat|beruf|<spieler-id>","bereich":"…","faellig":"YYYY-MM-DD oder leer","wichtig":false},
-  {"typ":"termin","titel":"…","datum":"YYYY-MM-DD","von":"HH:MM oder leer","bis":"HH:MM oder leer","bereich":"beruf|privat","spieler":"<spieler-id> oder leer","ort":"… oder leer"},
+  {"typ":"termin","titel":"…","datum":"YYYY-MM-DD","von":"HH:MM oder leer","bis":"HH:MM oder leer","bereich":"beruf|privat","spieler":"<spieler-id> oder leer","ort":"… oder leer","wiederholung":"leer | weekly | biweekly | monthly | yearly"},
   {"typ":"erledigt","id":"<aufgaben-id>"},
   {"typ":"info","spieler":"<spieler-id>","bereich":"<bereich>","feld":"<feld>","wert":"…"}
  ]}
@@ -1533,7 +1563,7 @@ function aiValidate(res) {
     } else if (a.typ === 'termin' && String(a.titel || '').trim() && isDate(a.datum)) {
       const kind = a.bereich === 'privat' ? 'privat' : 'beruf';
       out.push({ typ: 'termin', title: String(a.titel).trim().slice(0, 200), date: a.datum, time: isTime(a.von) ? a.von : '', end: isTime(a.bis) ? a.bis : '',
-        kind, playerId: kind === 'beruf' && findPlayer(a.spieler) ? a.spieler : '', ort: String(a.ort || '').trim().slice(0, 200), on: true });
+        kind, playerId: kind === 'beruf' && findPlayer(a.spieler) ? a.spieler : '', ort: String(a.ort || '').trim().slice(0, 200), repeat: REPEAT[a.wiederholung] && a.wiederholung ? a.wiederholung : '', on: true });
     } else if (a.typ === 'erledigt') {
       const x = startItems().find(x => x.t.id === a.id && !x.t.done);
       if (x) out.push({ typ: 'erledigt', owner: x.owner, id: x.t.id, text: x.t.text, on: true });
@@ -1554,7 +1584,7 @@ function aiActionHTML(a, i) {
   } else if (a.typ === 'termin') {
     const p = a.playerId && findPlayer(a.playerId);
     icon = '📅'; main = esc(a.title);
-    sub = `Termin · ${KIND[a.kind].icon} ${fmtDay(a.date)} · ${evTime(a)}${p ? ' · ' + esc(fullName(p)) : ''}${a.ort ? ' · ' + esc(a.ort) : ''}`;
+    sub = `Termin · ${KIND[a.kind].icon} ${fmtDay(a.date)} · ${evTime(a)}${a.repeat ? ' · ↻ ' + REPEAT[a.repeat] : ''}${p ? ' · ' + esc(fullName(p)) : ''}${a.ort ? ' · ' + esc(a.ort) : ''}`;
   } else if (a.typ === 'erledigt') {
     icon = '✓'; main = 'Erledigt: ' + esc(a.text); sub = 'Aufgabe abhaken';
   } else {
@@ -1614,7 +1644,7 @@ function aiApply() {
   let n = 0;
   r.actions.filter(a => a.on).forEach(a => {
     if (a.typ === 'aufgabe') todoArray(a.owner).push({ id: uid(), text: a.text, cat: a.cat, due: a.due, prio: a.prio, done: false, created: Date.now() });
-    else if (a.typ === 'termin') state.termine.push({ id: uid(), title: a.title, date: a.date, time: a.time, end: a.end, kind: a.kind, playerId: a.playerId, ort: a.ort, notiz: '' });
+    else if (a.typ === 'termin') state.termine.push({ id: uid(), title: a.title, date: a.date, time: a.time, end: a.end, kind: a.kind, playerId: a.playerId, ort: a.ort, notiz: '', repeat: a.repeat || '', until: '' });
     else if (a.typ === 'erledigt') { const t = todoArray(a.owner).find(x => x.id === a.id); if (t) { t.done = true; t.doneAt = Date.now(); } }
     else if (a.typ === 'info') { const p = findPlayer(a.playerId); if (p) p.info[a.area][a.field] = a.value; }
     n++;
@@ -1666,7 +1696,7 @@ function updateCounts() {
   document.getElementById('cnt-privat').textContent = openCount(state.privat.todos);
   document.getElementById('cnt-start').textContent = [...allBerufTodos(), ...state.privat.todos].filter(t => !t.done && (t.prio || (t.due && dueInfo(t.due).diff <= 0))).length;
   document.getElementById('cnt-start').title = 'Dringende Aufgaben';
-  const t0 = ymd(today()); document.getElementById('cnt-kal').textContent = state.termine.filter(e => e.date === t0).length;
+  const t0 = ymd(today()); document.getElementById('cnt-kal').textContent = eventsInRange(t0, t0).length;
   document.getElementById('cnt-kal').title = 'Termine heute';
 }
 document.getElementById('aiBtn').onclick = () => {

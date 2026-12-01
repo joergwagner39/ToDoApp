@@ -306,6 +306,23 @@
   .wday:hover .wadd, .wadd:focus { opacity: 1; }
   @media (hover: none) { .wadd { opacity: .7; } }
   .start-flow { display: flex; flex-direction: column; }
+  .todo-strip { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; margin-bottom: 14px; }
+  .ts-head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+  .ts-head h2 { margin: 0; font-size: 16px; }
+  .ts-counts { display: flex; gap: 12px; font-weight: 700; font-size: 14px; font-variant-numeric: tabular-nums; }
+  .ts-counts > span { display: inline-flex; align-items: center; }
+  .ts-more { margin-left: auto; border: 0; background: transparent; color: var(--accent); font-weight: 600; cursor: pointer; font-size: 13px; padding: 4px; }
+  .ts-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .ts-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 5px 10px 5px 8px; border-radius: 999px; border: 1px solid var(--border); border-left: 4px solid var(--accent); background: var(--surface); font-size: 13.5px; cursor: pointer; min-width: 0; transition: opacity .2s; }
+  .ts-chip.privat { border-left-color: var(--privat); }
+  .ts-chip.leaving { opacity: 0; }
+  .ts-chip input { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); flex: none; }
+  .ts-chip.privat input { accent-color: var(--privat); }
+  .ts-chip .amp-light { width: 8px; height: 8px; margin: 0; box-shadow: none; }
+  .ts-t { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: 260px; }
+  .ts-chip small { color: var(--muted); white-space: nowrap; font-size: 12px; }
+  .ts-chip.more { border-left-color: var(--border); color: var(--accent); font-weight: 600; }
+  .detail-h { margin: 4px 0 12px; }
   .legend li { display: flex; align-items: center; font-size: 13px; }
   .sw { width: 14px; height: 10px; border-radius: 3px; margin-right: 8px; background: var(--accent); }
   .sw.privat { background: var(--privat); }
@@ -411,6 +428,8 @@
     .today-badge { margin: 3px 0 0; }
     .wday-body { padding: 6px; min-height: 0; }
     .wday.past, .wday.empty:not(.is-today) { display: none; }
+    .ts-t { max-width: 150px; }
+    .ts-chip small .ts-due { display: none; }
     .wadd { display: none; }
     .st-layout > aside { display: none; }
     .datecard { width: 64px; }
@@ -1403,6 +1422,40 @@ function bindWeek() {
   });
 }
 
+/* ---------- Kompakte To-do-Leiste oben ---------- */
+const AMP_RANK = { rot: 0, gelb: 1, gruen: 2 };
+function todoStripHTML() {
+  const open = startItems().filter(x => !x.t.done);
+  const order = sortTodos(open.map(x => x.t));
+  open.sort((a, b) => AMP_RANK[ampel(a.t)] - AMP_RANK[ampel(b.t)] || order.indexOf(a.t) - order.indexOf(b.t));
+  const n = k => open.filter(x => ampel(x.t) === k).length;
+  const MAX = 12, shown = open.slice(0, MAX);
+  const chip = x => {
+    const d = dueInfo(x.t.due);
+    const who = x.kind === 'privat' ? 'Privat' : x.player ? (x.player.last || x.player.first) : 'Beruflich';
+    return `<label class="ts-chip ${x.kind}" title="${esc(x.t.text)}${x.player ? ' – ' + esc(fullName(x.player)) : ''}">
+      <input type="checkbox" data-ts="${esc(x.owner)}|${esc(x.t.id)}" aria-label="${esc(x.t.text)} erledigt">
+      <span class="amp-light ${ampel(x.t)}"></span><span class="ts-t">${esc(x.t.text)}</span>
+      <small>${esc(who)}${d ? `<span class="ts-due"> · ${d.label}</span>` : ''}</small>
+    </label>`;
+  };
+  return `<section class="todo-strip">
+    <div class="ts-head">
+      <h2>To-dos</h2>
+      <span class="ts-counts"><span><span class="amp-light rot"></span>${n('rot')}</span><span><span class="amp-light gelb"></span>${n('gelb')}</span><span><span class="amp-light gruen"></span>${n('gruen')}</span></span>
+      <button class="ts-more" data-jump-detail>Details ↓</button>
+    </div>
+    ${open.length ? `<div class="ts-chips">${shown.map(chip).join('')}${open.length > MAX ? `<button class="ts-chip more" data-jump-detail>+${open.length - MAX} weitere</button>` : ''}</div>` : '<div class="empty small">Keine offenen To-dos. 🎉</div>'}
+  </section>`;
+}
+function bindTodoStrip() {
+  app.querySelectorAll('[data-ts]').forEach(c => c.onchange = () => {
+    const [owner, id] = c.dataset.ts.split('|'); const t = todoArray(owner).find(x => x.id === id);
+    if (t) { t.done = true; t.doneAt = Date.now(); c.closest('.ts-chip').classList.add('leaving'); save(); toast('Erledigt ✓'); setTimeout(renderStart, 220); }
+  });
+  app.querySelectorAll('[data-jump-detail]').forEach(b => b.onclick = () => document.getElementById('todos-detail').scrollIntoView({ behavior: 'smooth', block: 'start' }));
+}
+
 function renderStart() {
   const all = startItems();
   const open = all.filter(x => !x.t.done);
@@ -1449,9 +1502,11 @@ function renderStart() {
       </div>
     </div>
     <div class="start-flow">
+    ${todoStripHTML()}
     ${weekHTML()}
     ${aiPanelHTML()}
-    <div class="start-todos">
+    <div class="start-todos" id="todos-detail">
+    <h2 class="detail-h">Alle To-dos im Detail</h2>
 
     <div class="ampel-sum">
       ${AMPEL.map(a => `<div class="amp-card ${a.key}">
@@ -1529,6 +1584,7 @@ function renderStart() {
   bindEventClicks();
   bindAi();
   bindWeek();
+  bindTodoStrip();
 }
 
 /* =========================================================

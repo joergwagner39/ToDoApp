@@ -352,6 +352,7 @@
   .ev-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ev-main small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .rep { color: var(--muted); font-weight: 700; }
+  .btn.ics-btn { color: var(--text); }
   .ev-more { font-size: 13px; font-weight: 600; color: var(--accent); text-decoration: none; justify-self: start; }
   .empty.small { padding: 10px 4px; font-size: 13px; }
 
@@ -703,6 +704,7 @@ const allBerufTodos = () => [...allPlayerTodos(), ...state.beruf.todos];
 
 /* ---------- Dialoge (statt prompt/confirm) ---------- */
 function dialog({ title, text = '', fields = [], ok = 'OK', danger = false, cancel = true, extra = null }) {
+  const extras = Array.isArray(extra) ? extra : extra ? [extra] : [];
   return new Promise(resolve => {
     const back = document.createElement('div');
     back.className = 'modal-back';
@@ -715,14 +717,14 @@ function dialog({ title, text = '', fields = [], ok = 'OK', danger = false, canc
     back.innerHTML = `<form class="modal" role="dialog" aria-modal="true">
       <h3>${esc(title)}</h3>${text ? `<p>${esc(text)}</p>` : ''}
       ${fields.length ? `<div class="dlg-fields">${fields.map((f, i) => `<div class="field ${f.half ? 'half' : ''}" data-fname="${f.name}"><label for="dlg-${i}">${esc(f.label)}</label>${control(f, 'dlg-' + i)}</div>`).join('')}</div>` : ''}
-      <div class="actions">${extra ? `<button type="button" class="btn danger" data-extra style="margin-right:auto">${esc(extra.label)}</button>` : ''}${cancel ? '<button type="button" class="btn ghost" data-cancel>Abbrechen</button>' : ''}<button type="submit" class="btn ${danger ? 'danger-fill' : 'primary'}">${esc(ok)}</button></div>
+      <div class="actions">${extras.map((x, i) => `<button type="button" class="btn ${x.cls || 'danger'}" data-extra="${i}" ${i === extras.length - 1 ? 'style="margin-right:auto"' : ''}>${esc(x.label)}</button>`).join('')}${cancel ? '<button type="button" class="btn ghost" data-cancel>Abbrechen</button>' : ''}<button type="submit" class="btn ${danger ? 'danger-fill' : 'primary'}">${esc(ok)}</button></div>
     </form>`;
     const close = v => { back.remove(); document.removeEventListener('keydown', onKey); resolve(v); };
     const onKey = e => { if (e.key === 'Escape') close(null); };
     document.addEventListener('keydown', onKey);
     back.addEventListener('click', e => { if (e.target === back) close(null); });
     const c = back.querySelector('[data-cancel]'); if (c) c.onclick = () => close(null);
-    const x = back.querySelector('[data-extra]'); if (x) x.onclick = () => close(extra.value);
+    back.querySelectorAll('[data-extra]').forEach(b => b.onclick = () => close(extras[+b.dataset.extra].value));
     const form = back.querySelector('form');
     const applyShowIf = () => fields.filter(f => f.showIf).forEach(f => {
       const [dep, val] = f.showIf; back.querySelector(`[data-fname="${f.name}"]`).hidden = val === '!' ? !form.elements[dep].value : form.elements[dep].value !== val;
@@ -1147,7 +1149,7 @@ async function editEvent(ev, preset = {}, occ = '') {
   const r = await dialog({
     title: isNew ? 'Neuer Termin' : 'Termin bearbeiten', ok: 'Speichern',
     text: e.repeat ? `Wiederkehrender Termin (${REPEAT[e.repeat]}) – Änderungen gelten für alle Termine der Serie.` : '',
-    extra: isNew ? null : { label: 'Löschen', value: '__delete' },
+    extra: isNew ? null : [{ label: 'Löschen', value: '__delete' }, { label: '📲 iPhone-Kalender', value: '__ics', cls: 'ghost ics-btn' }],
     fields: [
       { name: 'title', label: 'Titel', value: e.title, required: true },
       { name: 'kind', label: 'Bereich', type: 'select', value: e.kind, options: [['beruf', '💼 Beruflich'], ['privat', '🏠 Privat']], half: true },
@@ -1163,6 +1165,7 @@ async function editEvent(ev, preset = {}, occ = '') {
     ],
   });
   if (!r) return;
+  if (r === '__ics') { exportICS([e], icsName(e.title)); return; }
   if (r === '__delete') {
     if (e.repeat && occ) {
       const which = await dialog({ title: 'Wiederkehrenden Termin löschen', text: `„${e.title}“ wiederholt sich (${REPEAT[e.repeat]}).`, ok: `Nur am ${fmtDay(occ)}`, extra: { label: 'Ganze Serie löschen', value: 'all' } });
@@ -1175,6 +1178,53 @@ async function editEvent(ev, preset = {}, occ = '') {
   if (!e.repeat) delete e.skip;
   if (isNew) state.termine.push(e);
   save(); render(); toast(isNew ? 'Termin angelegt' : 'Termin gespeichert');
+}
+/* ---------- Export in den iPhone-/Apple-Kalender (.ics) ---------- */
+const icsEsc = s => String(s || '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+const icsDate = s => s.replace(/-/g, '');
+const icsName = t => (t || 'Termin').replace(/[^\p{L}\p{N} _-]/gu, '').trim().replace(/\s+/g, '-').slice(0, 40) + '.ics';
+function icsFold(line) { const out = []; while (line.length > 74) { out.push(line.slice(0, 74)); line = ' ' + line.slice(74); } out.push(line); return out.join('\r\n'); }
+function eventToICS(e) {
+  const L = ['BEGIN:VEVENT', `UID:${e.id}@todoapp`, `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '')}`];
+  if (e.time) {
+    const end = e.end && e.end > e.time ? e.end : (() => { const [h, m] = e.time.split(':').map(Number); const x = Math.min(h * 60 + m + 60, 23 * 60 + 59); return String(Math.floor(x / 60)).padStart(2, '0') + ':' + String(x % 60).padStart(2, '0'); })();
+    L.push(`DTSTART;TZID=Europe/Berlin:${icsDate(e.date)}T${e.time.replace(':', '')}00`, `DTEND;TZID=Europe/Berlin:${icsDate(e.date)}T${end.replace(':', '')}00`);
+  } else {
+    L.push(`DTSTART;VALUE=DATE:${icsDate(e.date)}`, `DTEND;VALUE=DATE:${icsDate(addDays(e.date, 1))}`);
+  }
+  if (e.repeat && REPEAT[e.repeat]) {
+    const f = { weekly: 'FREQ=WEEKLY', biweekly: 'FREQ=WEEKLY;INTERVAL=2', monthly: 'FREQ=MONTHLY', yearly: 'FREQ=YEARLY' }[e.repeat];
+    L.push(`RRULE:${f}${e.until ? ';UNTIL=' + icsDate(e.until) + (e.time ? 'T235959Z' : '') : ''}`);
+    (e.skip || []).forEach(d => L.push(e.time ? `EXDATE;TZID=Europe/Berlin:${icsDate(d)}T${e.time.replace(':', '')}00` : `EXDATE;VALUE=DATE:${icsDate(d)}`));
+  }
+  const p = e.playerId && findPlayer(e.playerId);
+  L.push(`SUMMARY:${icsEsc(e.title)}`);
+  if (e.ort) L.push(`LOCATION:${icsEsc(e.ort)}`);
+  const desc = [p ? 'Spieler: ' + fullName(p) : '', e.notiz || ''].filter(Boolean).join('\n');
+  if (desc) L.push(`DESCRIPTION:${icsEsc(desc)}`);
+  L.push(`CATEGORIES:${e.kind === 'privat' ? 'Privat' : 'Beruflich'}`);
+  if (e.time) L.push('BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${icsEsc(e.title)}`, 'TRIGGER:-PT1H', 'END:VALARM');
+  L.push('END:VEVENT');
+  return L.map(icsFold).join('\r\n');
+}
+async function exportICS(list, filename) {
+  if (!list.length) { toast('Keine Termine zum Exportieren'); return; }
+  const data = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//ToDo App//DE', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'X-WR-TIMEZONE:Europe/Berlin', ...list.map(eventToICS), 'END:VCALENDAR'].join('\r\n') + '\r\n';
+  const dl = window.claude && window.claude.use ? await window.claude.use('downloads').catch(() => null) : null;
+  if (dl) {
+    try { await dl.save({ filename, data }); toast('Datei gespeichert – öffnen und „Hinzufügen“ tippen'); }
+    catch (e) { if (e && e.code !== 'dismissed' && e.code !== 'cancelled') toast('Datei konnte nicht gespeichert werden'); }
+    return;
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([data], { type: 'text/calendar' }));
+  a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+async function exportAllICS() {
+  const t = ymd(today());
+  const list = state.termine.filter(e => e.repeat ? (!e.until || e.until >= t) : e.date >= t).filter(e => cal.show[e.kind]);
+  const ok = await dialog({ title: 'Termine in den iPhone-Kalender', text: `${list.length} kommende Termine${cal.show.beruf && cal.show.privat ? '' : cal.show.beruf ? ' (nur beruflich)' : ' (nur privat)'} als Kalenderdatei speichern. Danach die Datei auf dem iPhone öffnen und „Alle hinzufügen“ tippen. Termine, die schon im iPhone-Kalender stehen, können dabei doppelt erscheinen.`, ok: 'Datei erstellen' });
+  if (ok) exportICS(list, 'Termine.ics');
 }
 function bindEventClicks() {
   app.querySelectorAll('[data-ev]').forEach(b => b.onclick = ev => { ev.stopPropagation(); editEvent(state.termine.find(x => x.id === b.dataset.ev), {}, b.dataset.occ || ''); });
@@ -1228,6 +1278,7 @@ function renderKalender() {
         <button class="chip kind-chip beruf ${cal.show.beruf ? 'on' : ''}" data-show="beruf" aria-pressed="${cal.show.beruf}">💼 Beruflich</button>
         <button class="chip kind-chip privat ${cal.show.privat ? 'on' : ''}" data-show="privat" aria-pressed="${cal.show.privat}">🏠 Privat</button>
         <button class="chip ${cal.show.todos ? 'active' : ''}" data-show="todos" aria-pressed="${cal.show.todos}">☐ Fällige Aufgaben</button>
+        <button class="btn" id="icsAll" title="Kommende Termine in den iPhone-/Apple-Kalender übernehmen">📲 iPhone</button>
         <button class="btn primary" data-add-ev='${esc(JSON.stringify({ date: cal.sel }))}'>+ Termin</button>
       </div>
     </div>
@@ -1247,6 +1298,7 @@ function renderKalender() {
     </div>`;
 
   const shift = n => { cal.month = new Date(y, m + n, 1); renderKalender(); };
+  document.getElementById('icsAll').onclick = exportAllICS;
   document.getElementById('calPrev').onclick = () => shift(-1);
   document.getElementById('calNext').onclick = () => shift(1);
   document.getElementById('calToday').onclick = () => { cal.month = new Date(today().getFullYear(), today().getMonth(), 1); cal.sel = t; renderKalender(); };
